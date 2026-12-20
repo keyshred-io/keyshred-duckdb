@@ -1,0 +1,23 @@
+# name: test/sql/keyshred.test
+# description: test keyshred extension
+# group: [sql]
+
+# Before we load the extension, this will fail
+statement error
+SELECT keyshred('Sam');
+----
+Catalog Error: Scalar Function with name keyshred does not exist!
+
+# Require statement will ensure this test is run with this extension loaded
+require keyshred
+
+# Confirm the extension works
+query I
+SELECT keyshred('Sam');
+----
+...........🦆 Sam
+
+query I
+SELECT keyshred_openssl_version('Michael') ILIKE 'Keyshred Michael, my linked OpenSSL version is OpenSSL%';
+----
+true
