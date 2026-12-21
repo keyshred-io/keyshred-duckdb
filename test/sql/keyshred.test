@@ -182,11 +182,10 @@ FROM enc WHERE id < 5 ORDER BY id;
 3	(empty)	false
 4	NULL	NULL
 
-# Many rows across chunks and threads (50 subjects: creating keys in the
-# local development store costs one durable write per new shard)
+# Many rows and subjects across chunks and threads
 statement ok
 CREATE TABLE many AS
-SELECT i AS n, i % 50 AS id, 'user' || i || '@example.com' AS email FROM range(5000) t(i);
+SELECT i AS n, i % 2500 AS id, 'user' || i || '@example.com' AS email FROM range(5000) t(i);
 
 statement ok
 CREATE TABLE many_enc AS
