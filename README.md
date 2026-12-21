@@ -138,8 +138,9 @@ Outputs: `./build/release/duckdb`, `./build/release/test/unittest` and
 
 ### Platforms
 
-Built for the native platforms (Linux amd64 and arm64, macOS, Windows).
-WebAssembly is excluded until a Rust wasm build of the library is proven.
+Built for Linux (amd64, arm64), macOS and Windows (MSVC). Not built for
+WebAssembly, until a Rust wasm build of the library is proven, nor for
+Windows MinGW, whose CI runners have CMake older than the 3.26 required.
 
 ## Known limitations (v0.0.1)
 
