@@ -1,23 +1,199 @@
 # name: test/sql/keyshred.test
-# description: test keyshred extension
+# description: KeyShred extension: encrypt, decrypt, erased values, forget and legal holds
 # group: [sql]
 
-# Before we load the extension, this will fail
+# Before the extension is loaded, its functions do not exist
 statement error
-SELECT keyshred('Sam');
+SELECT keyshred_version();
 ----
-Catalog Error: Scalar Function with name keyshred does not exist!
+Catalog Error: Scalar Function with name keyshred_version does not exist!
 
-# Require statement will ensure this test is run with this extension loaded
 require keyshred
 
-# Confirm the extension works
-query I
-SELECT keyshred('Sam');
-----
-...........🦆 Sam
+# Local development store and KMS in the test's temporary directory
+statement ok
+SET GLOBAL keyshred_local_dir = '{TEST_DIR}/keyshred';
+
+statement ok
+SET keyshred_purpose = 'sqllogictest';
 
 query I
-SELECT keyshred_openssl_version('Michael') ILIKE 'Keyshred Michael, my linked OpenSSL version is OpenSSL%';
+SELECT keyshred_version();
+----
+keyshred-duckdb 0.0.1, libkeyshred 0.0.1, encryption format v1
+
+statement ok
+CREATE TABLE customers AS
+SELECT * FROM (VALUES
+    (1, 'ada@example.com'),
+    (2, 'zoë@example.com'),
+    (3, ''),
+    (4, NULL),
+    (5, repeat('x', 100000))
+) t(id, email);
+
+statement ok
+CREATE TABLE enc AS
+SELECT id, keyshred_encrypt(email, id, 'customers', 'email') AS email FROM customers;
+
+# Ciphertext = 46 bytes of overhead + plaintext; NULL stays NULL
+query II
+SELECT id, octet_length(email) FROM enc ORDER BY id;
+----
+1	61
+2	62
+3	46
+4	NULL
+5	100046
+
+query II
+SELECT id, keyshred_decrypt_varchar(email, id, 'customers', 'email') FROM enc WHERE id < 5 ORDER BY id;
+----
+1	ada@example.com
+2	zoë@example.com
+3	(empty)
+4	NULL
+
+query I
+SELECT keyshred_decrypt_varchar(email, id, 'customers', 'email') = repeat('x', 100000) FROM enc WHERE id = 5;
 ----
 true
+
+# Integer subject ids are their decimal digits: the same key as the text id
+query I
+SELECT keyshred_decrypt_varchar(email, id::VARCHAR, 'customers', 'email') FROM enc WHERE id = 1;
+----
+ada@example.com
+
+# Encryption is randomised
+query I
+SELECT keyshred_encrypt('a', 1, 'customers', 'email') = keyshred_encrypt('a', 1, 'customers', 'email');
+----
+false
+
+# Binary values round-trip through keyshred_decrypt
+query I
+SELECT keyshred_decrypt(keyshred_encrypt('\xAA\x00\xFF'::BLOB, 'subject-a', 't', 'c'), 'subject-a', 't', 'c');
+----
+\xAA\x00\xFF
+
+# Values moved to another column, table or subject fail authentication
+statement error
+SELECT keyshred_decrypt_varchar(email, id, 'customers', 'phone') FROM enc;
+----
+failed authentication
+
+statement error
+SELECT keyshred_decrypt_varchar(email, id, 'orders', 'email') FROM enc;
+----
+failed authentication
+
+statement error
+SELECT keyshred_decrypt_varchar(email, CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE id END, 'customers', 'email')
+FROM enc;
+----
+failed authentication
+
+statement error
+SELECT keyshred_decrypt('\x00\x01'::BLOB, 1, 'customers', 'email');
+----
+failed authentication
+
+# Table and column must be constants
+statement error
+SELECT keyshred_encrypt(email, id, id::VARCHAR, 'email') FROM customers;
+----
+must be a constant
+
+# A value without a subject is an error
+statement error
+SELECT keyshred_encrypt('x', CASE WHEN i < 0 THEN 'never' END, 'customers', 'email') FROM range(2) t(i);
+----
+subject id is NULL
+
+# Card sensitive authentication data is refused (PCI DSS 3.3.1)
+statement error
+SELECT keyshred_encrypt('123', 1, 'cards', 'cvv');
+----
+PCI DSS 3.3.1
+
+# Decrypting needs a stated purpose
+statement ok
+RESET keyshred_purpose;
+
+statement error
+SELECT keyshred_decrypt_varchar(email, id, 'customers', 'email') FROM enc;
+----
+stated purpose
+
+statement ok
+SET keyshred_purpose = 'sqllogictest';
+
+# Legal holds block forget
+query I
+CALL keyshred_hold(1, 'litigation 7');
+----
+true
+
+query I
+CALL keyshred_hold(1, 'litigation 7');
+----
+false
+
+statement error
+CALL keyshred_forget(1, 'erasure request 2026-001');
+----
+legal hold
+
+statement error
+CALL keyshred_forget(1, '');
+----
+reason is required
+
+query I
+CALL keyshred_release(1, 'litigation 7 closed');
+----
+true
+
+query I
+CALL keyshred_release(1, 'litigation 7 closed');
+----
+false
+
+# Forget destroys the key and returns an erasure certificate without the subject id
+query II
+SELECT certificate LIKE '%"outcome":"key_destroyed"%', certificate LIKE '%"reason":"erasure request 2026-001"%'
+FROM keyshred_forget(1, 'erasure request 2026-001');
+----
+true	true
+
+query I
+SELECT certificate LIKE '%"outcome":"no_key_found"%' FROM keyshred_forget(1, 'erasure request 2026-001');
+----
+true
+
+# Erased values read as NULL, flagged by keyshred_is_erased; others are intact
+query III
+SELECT id, keyshred_decrypt_varchar(email, id, 'customers', 'email'), keyshred_is_erased(email, id, 'customers', 'email')
+FROM enc WHERE id < 5 ORDER BY id;
+----
+1	NULL	true
+2	zoë@example.com	false
+3	(empty)	false
+4	NULL	NULL
+
+# Many rows across chunks and threads (50 subjects: creating keys in the
+# local development store costs one durable write per new shard)
+statement ok
+CREATE TABLE many AS
+SELECT i AS n, i % 50 AS id, 'user' || i || '@example.com' AS email FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE many_enc AS
+SELECT n, id, keyshred_encrypt(email, id, 'many', 'email') AS email FROM many;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE keyshred_decrypt_varchar(e.email, e.id, 'many', 'email') = m.email)
+FROM many_enc e JOIN many m USING (n);
+----
+5000	5000
