@@ -1,102 +1,159 @@
-# Quack
+# KeyShred for DuckDB
 
-This repository is based on https://github.com/duckdb/extension-template, check it out if you want to build and ship your own DuckDB extension.
+Crypto-shredding in SQL. This DuckDB extension encrypts personal data with a
+separate key for every data subject, decrypts it for sessions that are allowed
+to, and erases a person by destroying their key: every copy of their protected
+fields, in Parquet files, snapshots and backups, becomes unreadable at once.
 
----
+It is a thin layer over the [KeyShred](https://github.com/keyshred-io/keyshred)
+Rust SDK. Values encrypted here decrypt with the KeyShred Python package and
+the other way round: one implementation, one format.
 
-This extension, Quack, allow you to ... <extension_goal>.
+> **Status: v0.0.1, early development.** The encryption format is a draft and
+> the SQL interface will change. Do not use it to protect production data yet.
 
+```sql
+LOAD keyshred;
+
+SET keyshred_purpose = 'support case 991';   -- recorded in the audit log
+
+COPY (
+  SELECT customer_id,
+         keyshred_encrypt(email, customer_id, 'customers', 'email') AS email,
+         amount, created_at
+  FROM customers
+) TO 'customers.parquet';
+
+SELECT customer_id,
+       keyshred_decrypt_varchar(email, customer_id, 'customers', 'email') AS email
+FROM 'customers.parquet';
+
+CALL keyshred_forget(4711, 'erasure request 2026-001');   -- returns an erasure certificate
+-- From now on, customer 4711's email reads as NULL everywhere.
+```
+
+## Functions
+
+| Function | Returns | Notes |
+|---|---|---|
+| `keyshred_encrypt(value, subject_id, 'table', 'column')` | `BLOB` | `value` is `VARCHAR` or `BLOB`. Gets or creates the subject's key |
+| `keyshred_decrypt(ciphertext, subject_id, 'table', 'column')` | `BLOB` | `NULL` when the subject has been forgotten |
+| `keyshred_decrypt_varchar(...)` | `VARCHAR` | As above, for text columns |
+| `keyshred_is_erased(ciphertext, subject_id, 'table', 'column')` | `BOOLEAN` | Tells an erased value from a real `NULL` |
+| `CALL keyshred_forget(subject_id, 'reason')` | `certificate` (JSON text) | Fails while a legal hold is active |
+| `CALL keyshred_hold(subject_id, 'reason')` | `changed` | Places a legal hold: forget is refused until released |
+| `CALL keyshred_release(subject_id, 'reason')` | `changed` | Releases a legal hold |
+| `keyshred_version()` | `VARCHAR` | Extension, library and format versions |
+
+Rules:
+
+- `table` and `column` are bound into every ciphertext. They must be constant
+  strings. A value copied to another table, column or subject fails to decrypt
+  with an authentication error.
+- `subject_id` may be `VARCHAR`, `BLOB` or an integer. Integers are used as
+  their decimal digits, so `4711` and `'4711'` are the same subject (the same
+  rule as the Python package).
+- `NULL` values stay `NULL`. A non-`NULL` value with a `NULL` subject id is an
+  error.
+- A forgotten subject's values decrypt to `NULL`, never to an error, so a query
+  over many subjects keeps working.
+- Decrypting, forgetting and legal holds are written to KeyShred's audit log.
+  Decryption needs a stated purpose (`SET keyshred_purpose = '...'`).
+  Forget and holds need a reason.
+- The certificate returned by `keyshred_forget` contains no personal data: the
+  subject appears only as a pseudonymous hash.
+- Column names that look like card security data (CVV2/CVC2, PIN, track data)
+  are refused: PCI DSS 3.3.1 forbids storing them after authorisation, even
+  encrypted.
+- Encryption works on one chunk (up to 2048 rows) at a time, with one call
+  into the Rust library per chunk and column.
+
+## Configuration
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `keyshred_key_store` | empty | Key-store URL: `s3://bucket/prefix`, `file:///abs/path` |
+| `keyshred_audit` | empty | Audit-log URL; must differ from the key store |
+| `keyshred_kms` | empty | KMS URL: `aws-kms://<key arn>`, or `dev:///abs/path` (development only) |
+| `keyshred_actor` | `duckdb` | Who is acting, recorded in every audit entry |
+| `keyshred_local_dir` | `.keyshred` | Local development store, used when `keyshred_key_store` is empty |
+| `keyshred_purpose` | empty | Why plaintext is needed; required to decrypt (per session) |
+
+With no key store set, the extension uses a **local development store** in
+`keyshred_local_dir` with an unencrypted development master key, and prints a
+warning. Never use it for real data.
+
+For production, set all three locations, for example:
+
+```sql
+SET GLOBAL keyshred_key_store = 's3://acme-keyshred-keys/prod';
+SET GLOBAL keyshred_audit     = 's3://acme-keyshred-audit/prod';
+SET GLOBAL keyshred_kms       = 'aws-kms://arn:aws:kms:eu-west-2:111122223333:key/...';
+SET GLOBAL keyshred_actor     = 'analyst@acme.example';
+```
+
+Cloud credentials and regions come from the standard AWS environment variables
+and configuration files. The key-store bucket must have versioning off;
+KeyShred checks this and refuses to run otherwise. See the
+[main repository](https://github.com/keyshred-io/keyshred) for the key
+hierarchy, threat model and erasure guarantees.
+
+One client is kept per database and shared by all threads. Changing a setting
+opens a new client on next use.
+
+Access control is **cryptographic**: a session that cannot reach the key store
+or use the KMS key fails at key access, whatever SQL it runs. DuckDB itself
+has no roles that could grant or deny decryption.
+
+Configuration through DuckDB's secrets manager (`CREATE SECRET ... TYPE
+keyshred`) is planned.
 
 ## Building
-### Managing dependencies
-DuckDB extensions uses VCPKG for dependency management. Enabling VCPKG is very simple: follow the [installation instructions](https://vcpkg.io/en/getting-started) or just run the following:
-```shell
-git clone https://github.com/Microsoft/vcpkg.git
-./vcpkg/bootstrap-vcpkg.sh
-export VCPKG_TOOLCHAIN_PATH=`pwd`/vcpkg/scripts/buildsystems/vcpkg.cmake
-```
-Note: VCPKG is only required for extensions that want to rely on it for dependency management. If you want to develop an extension without dependencies, or want to do your own dependency management, just skip this step. Note that the example extension uses VCPKG to build with a dependency for instructive purposes, so when skipping this step the build may not work without removing the dependency.
 
-### Build steps
-Now to build the extension, run:
+Requirements: CMake 3.26+, a C++17 compiler, Ninja (optional) and Rust 1.95+
+(`rustup`). The Rust library is built by [Corrosion](https://github.com/corrosion-rs/corrosion),
+fetched by CMake.
+
 ```sh
-make
+git clone --recurse-submodules https://github.com/keyshred-io/keyshred-duckdb
+cd keyshred-duckdb
+GEN=ninja make            # release build
+make test                 # SQL logic tests
+./build/release/duckdb    # DuckDB shell with the extension loaded
 ```
-The main binaries that will be built are:
+
+The KeyShred sources come from the `third_party/keyshred` submodule. To build
+against another checkout, set `KEYSHRED_SOURCE_DIR`:
+
 ```sh
-./build/release/duckdb
-./build/release/test/unittest
-./build/release/extension/quack/quack.duckdb_extension
-```
-- `duckdb` is the binary for the duckdb shell with the extension code automatically loaded.
-- `unittest` is the test runner of duckdb. Again, the extension is already linked into the binary.
-- `quack.duckdb_extension` is the loadable binary as it would be distributed.
-
-## Running the extension
-To run the extension code, simply start the shell with `./build/release/duckdb`.
-
-Now we can use the features from the extension directly in DuckDB. The template contains a single scalar function `quack()` that takes a string arguments and returns a string:
-```
-D select quack('Jane') as result;
-┌───────────────┐
-│    result     │
-│    varchar    │
-├───────────────┤
-│ Quack Jane 🐥 │
-└───────────────┘
+KEYSHRED_SOURCE_DIR=$HOME/src/keyshred GEN=ninja make
 ```
 
-## Running the tests
-Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
-```sh
-make test
-```
+Cloud backends compiled in are chosen with the CMake cache variable
+`KEYSHRED_FFI_FEATURES` (default `aws`; also `gcp`, `azure`; empty for local
+only).
 
-### Installing the deployed binaries
-To install your extension binaries from S3, you will need to do two things. Firstly, DuckDB should be launched with the
-`allow_unsigned_extensions` option set to true. How to set this will depend on the client you're using. Some examples:
+Outputs: `./build/release/duckdb`, `./build/release/test/unittest` and
+`./build/release/extension/keyshred/keyshred.duckdb_extension`.
 
-CLI:
-```shell
-duckdb -unsigned
-```
+### Platforms
 
-Python:
-```python
-con = duckdb.connect(':memory:', config={'allow_unsigned_extensions' : 'true'})
-```
+Built for the native platforms (Linux amd64 and arm64, macOS, Windows).
+WebAssembly is excluded until a Rust wasm build of the library is proven.
 
-NodeJS:
-```js
-db = new duckdb.Database(':memory:', {"allow_unsigned_extensions": "true"});
-```
+## Known limitations (v0.0.1)
 
-Secondly, you will need to set the repository endpoint in DuckDB to the HTTP url of your bucket + version of the extension
-you want to install. To do this run the following SQL query in DuckDB:
-```sql
-SET custom_extension_repository='bucket.s3.eu-west-1.amazonaws.com/<your_extension_name>/latest';
-```
-Note that the `/latest` path will allow you to install the latest extension version available for your current version of
-DuckDB. To specify a specific version, you can pass the version instead.
+- One audit entry is written per chunk (2048 rows) for each encrypting or
+  decrypting call.
+- A value copied to a subject that does not appear in the same chunk reads as
+  erased (`NULL`) rather than failing authentication. It stays unreadable.
+- The library overwrites its result buffers when they are freed, but not the
+  plaintext copies in its internal Arrow buffers, nor the copies DuckDB holds
+  in its own vectors.
+- No secrets-manager configuration yet, and no cross-implementation test
+  against Python-written data yet.
 
-After running these steps, you can install and load your extension using the regular INSTALL/LOAD commands in DuckDB:
-```sql
-INSTALL quack;
-LOAD quack;
-```
+## Licence
 
-## Setting up CLion
-
-### Opening project
-Configuring CLion with this extension requires a little work. Firstly, make sure that the DuckDB submodule is available.
-Then make sure to open `./duckdb/CMakeLists.txt` (so not the top level `CMakeLists.txt` file from this repo) as a project in CLion.
-Now to fix your project path go to `tools->CMake->Change Project Root`([docs](https://www.jetbrains.com/help/clion/change-project-root-directory.html)) to set the project root to the root dir of this repo.
-
-### Debugging
-To set up debugging in CLion, there are two simple steps required. Firstly, in `CLion -> Settings / Preferences -> Build, Execution, Deploy -> CMake` you will need to add the desired builds (e.g. Debug, Release, RelDebug, etc). There's different ways to configure this, but the easiest is to leave all empty, except the `build path`, which needs to be set to `../build/{build type}`, and CMake Options to which the following flag should be added, with the path to the extension CMakeList:
-
-```
--DDUCKDB_EXTENSION_CONFIGS=<path_to_the_exentension_CMakeLists.txt>
-```
-
-The second step is to configure the unittest runner as a run/debug configuration. To do this, go to `Run -> Edit Configurations` and click `+ -> Cmake Application`. The target and executable should be `unittest`. This will run all the DuckDB tests. To specify only running the extension specific tests, add `--test-dir ../../.. [sql]` to the `Program Arguments`. Note that it is recommended to use the `unittest` executable for testing/development within CLion. The actual DuckDB CLI currently does not reliably work as a run target in CLion.
+Apache-2.0, copyright DataToGo Limited. Security reports:
+security@keyshred.io.

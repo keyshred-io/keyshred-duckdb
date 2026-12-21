@@ -19,6 +19,10 @@ jobs:
       duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: keyshred
+      # libkeyshred (keyshred-ffi) is Rust, built by Corrosion from the submodule.
+      extra_toolchains: 'rust'
+      # No Rust WebAssembly build of libkeyshred yet.
+      exclude_archs: 'wasm_mvp;wasm_eh;wasm_threads'
 
   code-quality-check:
     name: Code Quality Check
