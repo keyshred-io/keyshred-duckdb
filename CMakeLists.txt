@@ -1,3 +1,6 @@
+# Copyright 2026 DataToGo Limited
+# SPDX-License-Identifier: Apache-2.0
+
 cmake_minimum_required(VERSION 3.26)
 
 set(TARGET_NAME keyshred)
@@ -91,7 +94,7 @@ include_directories(src/include
                     "${KEYSHRED_SOURCE_DIR}/crates/keyshred-ffi/include")
 
 set(EXTENSION_SOURCES src/keyshred_extension.cpp src/keyshred_client.cpp
-                      src/keyshred_functions.cpp)
+                      src/keyshred_functions.cpp src/keyshred_reader.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})

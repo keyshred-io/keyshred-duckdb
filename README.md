@@ -1,53 +1,108 @@
 # KeyShred for DuckDB
 
-Crypto-shredding in SQL. This DuckDB extension encrypts personal data with a
-separate key for every data subject, decrypts it for sessions that are allowed
-to, and erases a person by destroying their key: every copy of their protected
-fields, in Parquet files, snapshots and backups, becomes unreadable at once.
+[![Build](https://github.com/keyshred-io/keyshred-duckdb/actions/workflows/MainDistributionPipeline.yml/badge.svg)](https://github.com/keyshred-io/keyshred-duckdb/actions/workflows/MainDistributionPipeline.yml)
+[![Sanitizers](https://github.com/keyshred-io/keyshred-duckdb/actions/workflows/Sanitizers.yml/badge.svg)](https://github.com/keyshred-io/keyshred-duckdb/actions/workflows/Sanitizers.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
 
-It is a thin layer over the [KeyShred](https://github.com/keyshred-io/keyshred)
-Rust SDK. Values encrypted here decrypt with the KeyShred Python package and
-the other way round: one implementation, one format.
+Read crypto-shredded data in SQL. [KeyShred](https://github.com/keyshred-io/keyshred)
+encrypts personal data with a separate key for every data subject and erases a
+person by destroying their key. This DuckDB extension reads Parquet files
+written by KeyShred: tools without keys see ciphertext, and a session that can
+obtain keys sees plaintext, with every read recorded in KeyShred's audit log.
 
-> **Status: v0.0.1, early development.** The encryption format is a draft and
-> the SQL interface will change. Do not use it to protect production data yet.
+It is a thin layer over the KeyShred Rust library. Files encrypted by the
+KeyShred Python package decrypt here: one implementation, one format.
+
+> **Status: v0.1.0, early development.** The encryption format is a draft. Do
+> not use it to protect production data yet.
+
+```
+$ duckdb                                # an AI agent: no keys
+D SELECT * FROM 'customers.parquet';
+┌─────────────┬────────────────────────────┬────────┐
+│ customer_id │           email            │ amount │
+│    int64    │            blob            │ double │
+├─────────────┼────────────────────────────┼────────┤
+│        4711 │ \x01\x01\x18Jh&4\xBA\xA5f… │   10.5 │
+│        4712 │ \x01\x019\xBBo\xC5U?#\x84… │   20.0 │
+└─────────────┴────────────────────────────┴────────┘
+
+$ duckdb -init admin.sql                # an administrator who can obtain keys
+D SET keyshred_purpose = 'support case 991';   -- recorded in the audit log
+D SELECT * FROM 'customers.parquet';
+┌─────────────┬─────────────────┬────────┐
+│ customer_id │      email      │ amount │
+│    int64    │     varchar     │ double │
+├─────────────┼─────────────────┼────────┤
+│        4711 │ ada@example.com │   10.5 │
+│        4712 │ bob@example.com │   20.0 │
+└─────────────┴─────────────────┴────────┘
+```
+
+where `admin.sql` loads the extension and points it at the key store:
 
 ```sql
 LOAD keyshred;
-
-SET keyshred_purpose = 'support case 991';   -- recorded in the audit log
-
-COPY (
-  SELECT customer_id,
-         keyshred_encrypt(email, customer_id, 'customers', 'email') AS email,
-         amount, created_at
-  FROM customers
-) TO 'customers.parquet';
-
-SELECT customer_id,
-       keyshred_decrypt_varchar(email, customer_id, 'customers', 'email') AS email
-FROM 'customers.parquet';
-
-CALL keyshred_forget(4711, 'erasure request 2026-001');   -- returns an erasure certificate
--- From now on, customer 4711's email reads as NULL everywhere.
+SET GLOBAL keyshred_key_store = 's3://acme-keyshred-keys/prod';
+SET GLOBAL keyshred_audit     = 's3://acme-keyshred-audit/prod';
+SET GLOBAL keyshred_kms       = 'aws-kms://arn:aws:kms:eu-west-2:111122223333:key/...';
+SET GLOBAL keyshred_actor     = 'admin@acme.example';
 ```
+
+The agent and the administrator run the same query on the same file. What
+differs is who can obtain keys: the key store, the KMS and cloud permissions
+decide that, not SQL.
+
+## What this release does
+
+Version 0.1.0 **reads**. Encrypting, forgetting subjects and legal holds are
+done with the KeyShred Python package and the `keyshred` command; they will
+come to the extension in a later release.
+
+- **Transparent reading.** With the extension loaded, `SELECT ... FROM
+  'file.parquet'` (also globs) checks the file's KeyShred metadata. Encrypted
+  columns are decrypted and returned with their original type (`VARCHAR` or
+  `BLOB`); other columns and other Parquet files are read as usual.
+- **`read_keyshred('path')`** does the same as a table function.
+- **`read_parquet('path')`** still returns the stored ciphertext, for example
+  to copy files or to call the functions below.
+- **Erased subjects read as `NULL`.** Once a subject has been forgotten, their
+  values decrypt to `NULL`, never to an error, so a query over many subjects
+  keeps working.
+- **A purpose is required.** Decrypting fails until the session sets
+  `keyshred_purpose`. The purpose, actor, table, columns and the number of
+  rows and subjects decrypted are written to the audit log.
+
+Filters on clear columns are pushed into the Parquet scan, so
+
+```sql
+SELECT email FROM 'customers.parquet' WHERE customer_id = 4711;
+```
+
+uses only customer 4711's key.
 
 ## Functions
 
 | Function | Returns | Notes |
 |---|---|---|
-| `keyshred_encrypt(value, subject_id, 'table', 'column')` | `BLOB` | `value` is `VARCHAR` or `BLOB`. Gets or creates the subject's key |
+| `read_keyshred(path)` | table | Reads Parquet files and decrypts their encrypted columns |
 | `keyshred_decrypt(ciphertext, subject_id, 'table', 'column')` | `BLOB` | `NULL` when the subject has been forgotten |
 | `keyshred_decrypt_varchar(...)` | `VARCHAR` | As above, for text columns |
 | `keyshred_is_erased(ciphertext, subject_id, 'table', 'column')` | `BOOLEAN` | Tells an erased value from a real `NULL` |
-| `CALL keyshred_forget(subject_id, 'reason')` | `certificate` (JSON text) | Fails while a legal hold is active |
-| `CALL keyshred_hold(subject_id, 'reason')` | `changed` | Places a legal hold: forget is refused until released |
-| `CALL keyshred_release(subject_id, 'reason')` | `changed` | Releases a legal hold |
 | `keyshred_version()` | `VARCHAR` | Extension, library and format versions |
+
+The `keyshred_decrypt*` functions are for files without KeyShred metadata, or
+to check erasure:
+
+```sql
+SELECT customer_id,
+       keyshred_is_erased(email, customer_id, 'customers', 'email') AS erased
+FROM read_parquet('customers.parquet');
+```
 
 Rules:
 
-- `table` and `column` are bound into every ciphertext. They must be constant
+- `table` and `column` are bound into every ciphertext and must be constant
   strings. A value copied to another table, column or subject fails to decrypt
   with an authentication error.
 - `subject_id` may be `VARCHAR`, `BLOB` or an integer. Integers are used as
@@ -55,18 +110,21 @@ Rules:
   rule as the Python package).
 - `NULL` values stay `NULL`. A non-`NULL` value with a `NULL` subject id is an
   error.
-- A forgotten subject's values decrypt to `NULL`, never to an error, so a query
-  over many subjects keeps working.
-- Decrypting, forgetting and legal holds are written to KeyShred's audit log.
-  Decryption needs a stated purpose (`SET keyshred_purpose = '...'`).
-  Forget and holds need a reason.
-- The certificate returned by `keyshred_forget` contains no personal data: the
-  subject appears only as a pseudonymous hash.
-- Column names that look like card security data (CVV2/CVC2, PIN, track data)
-  are refused: PCI DSS 3.3.1 forbids storing them after authorisation, even
-  encrypted.
-- Encryption works on one chunk (up to 2048 rows) at a time, with one call
-  into the Rust library per chunk and column.
+
+### How files are recognised
+
+The KeyShred writers record, in the Parquet file:
+
+- `keyshred.table` and `keyshred.subject` (file metadata): the table name
+  bound into every value and the subject column;
+- `keyshred.encryption` and `keyshred.original_type` (Arrow field metadata in
+  the `ARROW:schema` entry): which columns are encrypted and their type
+  before encryption.
+
+All files matched by one glob must have the same encrypted columns, table and
+subject column. If a tool rewrote a file and dropped this metadata, use
+`read_parquet` with `keyshred_decrypt`. The metadata only says where to look:
+every value is still authenticated against its table, column and subject.
 
 ## Configuration
 
@@ -75,51 +133,52 @@ Rules:
 | `keyshred_key_store` | empty | Key-store URL: `s3://bucket/prefix`, `file:///abs/path` |
 | `keyshred_audit` | empty | Audit-log URL; must differ from the key store |
 | `keyshred_kms` | empty | KMS URL: `aws-kms://<key arn>`, or `dev:///abs/path` (development only) |
-| `keyshred_actor` | `duckdb` | Who is acting, recorded in every audit entry |
+| `keyshred_actor` | `duckdb` | Who is reading, recorded in every audit entry |
 | `keyshred_local_dir` | `.keyshred` | Local development store, used when `keyshred_key_store` is empty |
 | `keyshred_purpose` | empty | Why plaintext is needed; required to decrypt (per session) |
 
-With no key store set, the extension uses a **local development store** in
-`keyshred_local_dir` with an unencrypted development master key, and prints a
-warning. Never use it for real data.
+- The key store and audit log **must already exist**: the extension never
+  creates them, so a mistyped location fails instead of every value reading as
+  erased. Create them with `keyshred init` or the Python package.
+- With no key store set, the extension uses a **local development store** in
+  `keyshred_local_dir`: the folder the Python package's `Client.local(...)`
+  creates, with an unencrypted development master key. It prints a warning.
+  Never use it for real data.
+- Relative `file://` and `dev://` paths are taken from the working directory.
+- Cloud credentials and regions come from the standard AWS environment
+  variables and configuration files. The key-store bucket must have versioning
+  off; KeyShred checks this.
+- One client is kept per database and shared by all threads. Changing a
+  setting opens a new client on next use.
+- The file metadata is read through a separate internal connection, so DuckDB
+  settings needed to reach the files (for example S3 credentials) must be set
+  with `SET GLOBAL` or as secrets, not as session-only settings.
 
-For production, set all three locations, for example:
+## Try it with the KeyShred example
 
-```sql
-SET GLOBAL keyshred_key_store = 's3://acme-keyshred-keys/prod';
-SET GLOBAL keyshred_audit     = 's3://acme-keyshred-audit/prod';
-SET GLOBAL keyshred_kms       = 'aws-kms://arn:aws:kms:eu-west-2:111122223333:key/...';
-SET GLOBAL keyshred_actor     = 'analyst@acme.example';
+The main repository's [customers example](https://github.com/keyshred-io/keyshred/tree/main/examples/customers)
+writes `lake/customers.parquet` and a development store in `.keyshred/`. From
+that folder:
+
+```sh
+duckdb -c "SELECT * FROM 'lake/customers.parquet'"           # ciphertext
+duckdb -unsigned -c "LOAD 'path/to/keyshred.duckdb_extension';
+  SET keyshred_purpose = 'support case 991';
+  SELECT * FROM 'lake/customers.parquet'"                     # plaintext
 ```
-
-Cloud credentials and regions come from the standard AWS environment variables
-and configuration files. The key-store bucket must have versioning off;
-KeyShred checks this and refuses to run otherwise. See the
-[main repository](https://github.com/keyshred-io/keyshred) for the key
-hierarchy, threat model and erasure guarantees.
-
-One client is kept per database and shared by all threads. Changing a setting
-opens a new client on next use.
-
-Access control is **cryptographic**: a session that cannot reach the key store
-or use the KMS key fails at key access, whatever SQL it runs. DuckDB itself
-has no roles that could grant or deny decryption.
-
-Configuration through DuckDB's secrets manager (`CREATE SECRET ... TYPE
-keyshred`) is planned.
 
 ## Building
 
 Requirements: CMake 3.26+, a C++17 compiler, Ninja (optional) and Rust 1.95+
-(`rustup`). The Rust library is built by [Corrosion](https://github.com/corrosion-rs/corrosion),
-fetched by CMake.
+(`rustup`). The Rust library is built by
+[Corrosion](https://github.com/corrosion-rs/corrosion), fetched by CMake.
 
 ```sh
 git clone --recurse-submodules https://github.com/keyshred-io/keyshred-duckdb
 cd keyshred-duckdb
 GEN=ninja make            # release build
 make test                 # SQL logic tests
-./build/release/duckdb    # DuckDB shell with the extension loaded
+./build/release/duckdb -unsigned   # then LOAD 'build/release/extension/keyshred/keyshred.duckdb_extension'
 ```
 
 The KeyShred sources come from the `third_party/keyshred` submodule. To build
@@ -133,8 +192,9 @@ Cloud backends compiled in are chosen with the CMake cache variable
 `KEYSHRED_FFI_FEATURES` (default `aws`; also `gcp`, `azure`; empty for local
 only).
 
-Outputs: `./build/release/duckdb`, `./build/release/test/unittest` and
-`./build/release/extension/keyshred/keyshred.duckdb_extension`.
+The test data in `test/data` (a Parquet file and a development key store
+holding synthetic data only) is written by the KeyShred Python package with
+`scripts/make_test_fixture.py`.
 
 ### Platforms
 
@@ -142,17 +202,15 @@ Built for Linux (amd64, arm64), macOS and Windows (MSVC). Not built for
 WebAssembly, until a Rust wasm build of the library is proven, nor for
 Windows MinGW, whose CI runners have CMake older than the 3.26 required.
 
-## Known limitations (v0.0.1)
+## Known limitations (v0.1.0)
 
-- One audit entry is written per chunk (2048 rows) for each encrypting or
-  decrypting call.
-- A value copied to a subject that does not appear in the same chunk reads as
-  erased (`NULL`) rather than failing authentication. It stays unreadable.
-- The library overwrites its result buffers when they are freed, but not the
-  plaintext copies in its internal Arrow buffers, nor the copies DuckDB holds
-  in its own vectors.
-- No secrets-manager configuration yet, and no cross-implementation test
-  against Python-written data yet.
+- Read only: no encryption, forget or legal holds in SQL yet.
+- One audit entry is written per chunk (2048 rows) and encrypted column.
+- Transparent reading covers `'file.parquet'` table names and
+  `read_keyshred`; `read_parquet` is never changed.
+- Decrypted values are plaintext in DuckDB's own memory and in the Rust
+  library's internal buffers; result buffers are overwritten when freed.
+- No secrets-manager configuration yet.
 
 ## Licence
 

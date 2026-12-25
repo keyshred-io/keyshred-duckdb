@@ -1,0 +1,7 @@
+{
+  "format": "keyshred-store",
+  "version": 1,
+  "store_id": "77dab64668b76b898554b57f0cbf764f",
+  "shard_count": 4096,
+  "kms_key_ref": "dev"
+}

@@ -7,9 +7,8 @@
 
 namespace duckdb {
 
-//! Register keyshred_version, keyshred_encrypt, keyshred_decrypt,
-//! keyshred_decrypt_varchar, keyshred_is_erased, keyshred_forget,
-//! keyshred_hold and keyshred_release.
+//! Register keyshred_version, keyshred_decrypt, keyshred_decrypt_varchar and
+//! keyshred_is_erased.
 void RegisterKeyShredFunctions(ExtensionLoader &loader);
 
 } // namespace duckdb

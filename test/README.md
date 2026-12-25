@@ -1,11 +1,22 @@
-# Testing this extension
-This directory contains all the tests for this extension. The `sql` directory holds tests that are written as [SQLLogicTests](https://duckdb.org/dev/sqllogictest/intro.html). DuckDB aims to have most its tests in this format as SQL statements, so for the quack extension, this should probably be the goal too.
+# Tests
 
-The root makefile contains targets to build and run all of these tests. To run the SQLLogicTests:
-```bash
-make test
+SQL logic tests ([sqllogictest](https://duckdb.org/dev/sqllogictest/intro))
+in `sql/`, run with:
+
+```sh
+make test          # release build
+make test_debug    # debug build (with AddressSanitizer)
 ```
-or 
-```bash
-make test_debug
+
+`data/` holds a Parquet file of synthetic customers encrypted by the KeyShred
+Python package, and the local development key store that decrypts it (with
+an unencrypted development master key: synthetic data only). Regenerate both
+with:
+
+```sh
+python scripts/make_test_fixture.py test/data
 ```
+
+The tests read keys from `data/keyshred/store` and copy the audit log into
+the test's temporary folder first, so running them never changes `data/`.
+They use no cloud resources.

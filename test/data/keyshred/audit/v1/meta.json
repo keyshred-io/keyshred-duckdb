@@ -1,0 +1,7 @@
+{
+  "format": "keyshred-audit",
+  "version": 1,
+  "audit_id": "ade4a2ac8b7f7b06092996858bf4705c",
+  "kms_key_ref": "dev",
+  "wrapped_audit_key": "4b53444b01cf186aa9a8115e29adbd69ab27890323f34c2474897b20e324b3bb192d482d4f4fae2a6715215952270370a2d9924f0fdea5dfb7a2965bc1bcffe4c2"
+}

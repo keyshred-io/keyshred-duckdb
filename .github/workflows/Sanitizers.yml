@@ -1,0 +1,51 @@
+# Copyright 2026 DataToGo Limited
+# SPDX-License-Identifier: Apache-2.0
+#
+# Debug build of DuckDB and the extension with AddressSanitizer and
+# UndefinedBehaviorSanitizer (DuckDB's default for debug builds), running the
+# SQL tests. The distribution pipeline only tests release builds. A full
+# DuckDB debug build is slow, so this runs on pull requests that change the
+# code, weekly, and by hand.
+name: Sanitizers
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "test/**"
+      - "CMakeLists.txt"
+      - "third_party/**"
+      - ".github/workflows/Sanitizers.yml"
+  schedule:
+    - cron: "17 4 * * 1" # Mondays 04:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  asan:
+    name: ASan and UBSan (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GEN: ninja
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+      - uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ccache-debug-${{ github.sha }}
+          restore-keys: ccache-debug-
+      - name: Debug build
+        run: make debug
+      - name: SQL tests
+        run: make test_debug
