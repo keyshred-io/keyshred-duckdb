@@ -1,4 +1,5 @@
 # Copyright 2026 DataToGo Limited
+#
 # SPDX-License-Identifier: Apache-2.0
 
 cmake_minimum_required(VERSION 3.26)
@@ -66,9 +67,9 @@ corrosion_import_crate(
   FEATURES
   ${KEYSHRED_FFI_FEATURE_LIST})
 
-# DuckDB links the static C runtime on Windows (/MT). Build the Rust crates,
-# and the C code their build scripts compile (aws-lc), against it too:
-# RUSTFLAGS reach the build scripts, so the cc crate picks /MT.
+# DuckDB links the static C runtime on Windows (/MT). Build the Rust crates, and
+# the C code their build scripts compile (aws-lc), against it too: RUSTFLAGS
+# reach the build scripts, so the cc crate picks /MT.
 if(MSVC)
   corrosion_add_target_rustflags(keyshred "-Ctarget-feature=+crt-static")
 endif()

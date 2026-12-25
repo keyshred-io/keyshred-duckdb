@@ -1,6 +1,7 @@
 # name: test/sql/keyshred.test
 # description: KeyShred extension: read Parquet files encrypted by the KeyShred Python package
 # group: [sql]
+
 # Copyright 2026 DataToGo Limited
 # SPDX-License-Identifier: Apache-2.0
 
