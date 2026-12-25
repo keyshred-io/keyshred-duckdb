@@ -1,0 +1,20 @@
+# Code owners are asked to review every pull request that touches their
+# paths. While the extension has one maintainer, every path has the same
+# owner; the sections mark the security-sensitive areas.
+
+# Default: everything.
+*                          @Aleksey-Movchanyuk
+
+# Decryption, key access and reading untrusted files.
+/src/                      @Aleksey-Movchanyuk
+
+# The pinned KeyShred library: a bump changes the cryptography in use.
+/third_party/              @Aleksey-Movchanyuk
+/.gitmodules               @Aleksey-Movchanyuk
+
+# Test data with a development key store (synthetic data only).
+/test/data/                @Aleksey-Movchanyuk
+
+# Supply chain: CI and releases.
+/.github/                  @Aleksey-Movchanyuk
+/CMakeLists.txt            @Aleksey-Movchanyuk

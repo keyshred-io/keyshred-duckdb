@@ -1,0 +1,17 @@
+# Weekly update checks. The duckdb and extension-ci-tools submodules and the
+# extension-ci-tools workflow refs move together, by hand (docs/UPDATING.md);
+# Dependabot only proposes new KeyShred library commits and action updates.
+version: 2
+updates:
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: third_party/keyshred
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: duckdb/extension-ci-tools

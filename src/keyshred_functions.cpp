@@ -11,7 +11,6 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/function/scalar_function.hpp"
-#include "duckdb/function/table_function.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "utf8proc_wrapper.hpp"
 
@@ -19,7 +18,7 @@ namespace duckdb {
 
 namespace {
 
-//! Constant arguments of the column functions: table and column are bound
+//! Constant arguments of the decrypting functions: table and column are bound
 //! into every ciphertext, purpose goes to the audit log.
 struct ColumnBindData : public FunctionData {
 	ColumnBindData(string table_p, string column_p, string purpose_p)
@@ -51,10 +50,6 @@ string ConstantText(BindScalarFunctionInput &input, idx_t index, const char *wha
 	return text;
 }
 
-unique_ptr<FunctionData> BindEncrypt(BindScalarFunctionInput &input) {
-	return make_uniq<ColumnBindData>(ConstantText(input, 2, "table"), ConstantText(input, 3, "column"), string());
-}
-
 unique_ptr<FunctionData> BindDecrypt(BindScalarFunctionInput &input) {
 	auto table = ConstantText(input, 2, "table");
 	auto column = ConstantText(input, 3, "column");
@@ -84,7 +79,7 @@ public:
 		auto &subject_vector = args.data[1];
 		rows.reserve(count);
 		subjects.reserve(count);
-		plain.reserve(count);
+		ciphertexts.reserve(count);
 		switch (subject_vector.GetType().id()) {
 		case LogicalTypeId::VARCHAR:
 		case LogicalTypeId::BLOB:
@@ -110,7 +105,7 @@ public:
 			}
 			rows.push_back(i);
 			subjects.push_back(subject);
-			plain.push_back(Bytes(entry.GetValue()));
+			ciphertexts.push_back(Bytes(entry.GetValue()));
 		}
 	}
 	Batch(const Batch &) = delete;
@@ -118,7 +113,7 @@ public:
 
 	vector<idx_t> rows;
 	vector<ks_bytes> subjects;
-	vector<ks_bytes> plain;
+	vector<ks_bytes> ciphertexts;
 
 private:
 	//! Points into the vector's own storage: never take a copy of an inlined string_t.
@@ -195,36 +190,6 @@ const ColumnBindData &GetBindData(ExpressionState &state) {
 	return expr.BindInfo()->Cast<ColumnBindData>();
 }
 
-void EncryptFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	static constexpr const char *WHAT = "keyshred_encrypt";
-	auto &info = GetBindData(state);
-	auto count = args.size();
-	Batch batch(args, WHAT);
-
-	Result out;
-	if (!batch.rows.empty()) {
-		auto client = GetKeyShredClient(state.GetContext());
-		auto rc = ks_encrypt_batch(client->Get(), const_data_ptr_cast(info.table.data()), info.table.size(),
-		                           const_data_ptr_cast(info.column.data()), info.column.size(), batch.subjects.data(),
-		                           batch.plain.data(), batch.rows.size(), &out.result);
-		if (rc != KS_OK) {
-			ThrowKeyShredError(rc, WHAT);
-		}
-		out.View();
-	}
-
-	auto writer = FlatVector::Writer<string_t>(result, count);
-	idx_t k = 0;
-	for (idx_t i = 0; i < count; i++) {
-		if (k < batch.rows.size() && batch.rows[k] == i) {
-			writer.WriteValue(out.Get(k));
-			k++;
-		} else {
-			writer.WriteNull();
-		}
-	}
-}
-
 enum class DecryptOutput { BLOB, VARCHAR, IS_ERASED };
 
 template <DecryptOutput OUTPUT>
@@ -242,7 +207,7 @@ void DecryptFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		auto rc = ks_decrypt_batch(client->Get(), const_data_ptr_cast(info.table.data()), info.table.size(),
 		                           const_data_ptr_cast(info.column.data()), info.column.size(),
 		                           const_data_ptr_cast(info.purpose.data()), info.purpose.size(), batch.subjects.data(),
-		                           batch.plain.data(), batch.rows.size(), &out.result);
+		                           batch.ciphertexts.data(), batch.rows.size(), &out.result);
 		if (rc != KS_OK) {
 			ThrowKeyShredError(rc, what);
 		}
@@ -304,7 +269,7 @@ ScalarFunctionSet ColumnFunctionSet(const string &name, const vector<LogicalType
 		for (auto &subject_type : SubjectTypes()) {
 			ScalarFunction fun({value_type, subject_type, LogicalType::VARCHAR, LogicalType::VARCHAR}, return_type,
 			                   function, bind);
-			// Randomised encryption, key lookups and audit entries: never fold or deduplicate.
+			// Key lookups and audit entries: never fold or deduplicate.
 			fun.SetVolatile();
 			// Authentication and key-access failures raise errors.
 			fun.SetFallible();
@@ -316,139 +281,19 @@ ScalarFunctionSet ColumnFunctionSet(const string &name, const vector<LogicalType
 	return set;
 }
 
-// ---------------------------------------------------------------------------
-// CALL keyshred_forget / keyshred_hold / keyshred_release
-// ---------------------------------------------------------------------------
-
-enum class SubjectAction { FORGET, HOLD, RELEASE };
-
-struct ActionBindData : public TableFunctionData {
-	string subject_id;
-	string reason;
-};
-
-struct ActionState : public GlobalTableFunctionState {
-	bool done = false;
-};
-
-string SubjectFromValue(const Value &value, const char *what) {
-	if (value.IsNull()) {
-		throw BinderException("%s: the subject id must not be NULL", what);
-	}
-	switch (value.type().id()) {
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::BLOB:
-		return StringValue::Get(value);
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-		// Decimal digits, as for integer subject columns.
-		return value.ToString();
-	default:
-		throw BinderException("%s: the subject id must be a string, blob or integer", what);
-	}
-}
-
-template <SubjectAction ACTION>
-const char *ActionName() {
-	return ACTION == SubjectAction::FORGET ? "keyshred_forget"
-	       : ACTION == SubjectAction::HOLD ? "keyshred_hold"
-	                                       : "keyshred_release";
-}
-
-template <SubjectAction ACTION>
-unique_ptr<FunctionData> ActionBind(ClientContext &context, TableFunctionBindInput &input,
-                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto what = ActionName<ACTION>();
-	auto data = make_uniq<ActionBindData>();
-	data->subject_id = SubjectFromValue(input.inputs[0], what);
-	string reason = input.inputs[1].IsNull() ? string() : input.inputs[1].ToString();
-	string trimmed = reason;
-	StringUtil::Trim(trimmed);
-	if (trimmed.empty()) {
-		throw BinderException("%s: a reason is required (for example an erasure-request reference)", what);
-	}
-	data->reason = reason;
-	if (ACTION == SubjectAction::FORGET) {
-		names.emplace_back("certificate");
-		return_types.emplace_back(LogicalType::VARCHAR);
-	} else {
-		names.emplace_back("changed");
-		return_types.emplace_back(LogicalType::BOOLEAN);
-	}
-	return std::move(data);
-}
-
-unique_ptr<GlobalTableFunctionState> ActionInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<ActionState>();
-}
-
-template <SubjectAction ACTION>
-void ActionFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &state = data_p.global_state->Cast<ActionState>();
-	if (state.done) {
-		return;
-	}
-	state.done = true;
-	auto what = ActionName<ACTION>();
-	auto &data = data_p.bind_data->Cast<ActionBindData>();
-	auto client = GetKeyShredClient(context);
-	auto subject = const_data_ptr_cast(data.subject_id.data());
-	auto reason = const_data_ptr_cast(data.reason.data());
-
-	if (ACTION == SubjectAction::FORGET) {
-		char *certificate = nullptr;
-		auto rc = ks_forget(client->Get(), subject, data.subject_id.size(), reason, data.reason.size(), &certificate);
-		if (rc != KS_OK) {
-			ThrowKeyShredError(rc, what);
-		}
-		string json(certificate);
-		ks_string_free(certificate);
-		output.data[0].Append(Value(json));
-		return;
-	}
-	int32_t changed = 0;
-	auto rc = ACTION == SubjectAction::HOLD ? ks_legal_hold_place(client->Get(), subject, data.subject_id.size(),
-	                                                              reason, data.reason.size(), &changed)
-	                                        : ks_legal_hold_release(client->Get(), subject, data.subject_id.size(),
-	                                                                reason, data.reason.size(), &changed);
-	if (rc != KS_OK) {
-		ThrowKeyShredError(rc, what);
-	}
-	output.data[0].Append(Value::BOOLEAN(changed != 0));
-}
-
-template <SubjectAction ACTION>
-TableFunction ActionTableFunction() {
-	return TableFunction(ActionName<ACTION>(), {LogicalType::ANY, LogicalType::VARCHAR}, ActionFunction<ACTION>,
-	                     ActionBind<ACTION>, ActionInit);
-}
-
 } // namespace
 
 void RegisterKeyShredFunctions(ExtensionLoader &loader) {
 	ScalarFunction version("keyshred_version", {}, LogicalType::VARCHAR, VersionFunction);
 	loader.RegisterFunction(version);
 
-	auto text_or_blob = vector<LogicalType> {LogicalType::VARCHAR, LogicalType::BLOB};
 	auto blob = vector<LogicalType> {LogicalType::BLOB};
-	loader.RegisterFunction(
-	    ColumnFunctionSet("keyshred_encrypt", text_or_blob, LogicalType::BLOB, EncryptFunction, BindEncrypt));
 	loader.RegisterFunction(ColumnFunctionSet("keyshred_decrypt", blob, LogicalType::BLOB,
 	                                          DecryptFunction<DecryptOutput::BLOB>, BindDecrypt));
 	loader.RegisterFunction(ColumnFunctionSet("keyshred_decrypt_varchar", blob, LogicalType::VARCHAR,
 	                                          DecryptFunction<DecryptOutput::VARCHAR>, BindDecrypt));
 	loader.RegisterFunction(ColumnFunctionSet("keyshred_is_erased", blob, LogicalType::BOOLEAN,
 	                                          DecryptFunction<DecryptOutput::IS_ERASED>, BindDecrypt));
-
-	loader.RegisterFunction(ActionTableFunction<SubjectAction::FORGET>());
-	loader.RegisterFunction(ActionTableFunction<SubjectAction::HOLD>());
-	loader.RegisterFunction(ActionTableFunction<SubjectAction::RELEASE>());
 }
 
 } // namespace duckdb

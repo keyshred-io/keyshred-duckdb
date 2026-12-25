@@ -4,6 +4,7 @@
 #include "keyshred_client.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/object_cache.hpp"
@@ -40,6 +41,28 @@ string Setting(ClientContext &context, const char *name) {
 	return value.ToString();
 }
 
+//! A local path as a file:// or dev:// URL with an absolute path, as the
+//! library requires; relative paths are taken from the working directory.
+string LocalUrl(FileSystem &fs, const string &scheme, const string &path) {
+	auto absolute = fs.ExpandPath(path);
+	if (!fs.IsPathAbsolute(absolute)) {
+		absolute = fs.JoinPath(fs.GetWorkingDirectory(), absolute);
+	}
+	// file:///var/... on Unix, file:///C:/... on Windows.
+	return scheme + (StringUtil::StartsWith(absolute, "/") ? "://" : ":///") + absolute;
+}
+
+//! `url` with a relative file:// or dev:// path made absolute; others unchanged.
+string ResolveUrl(FileSystem &fs, const string &url) {
+	for (auto scheme : {"file", "dev"}) {
+		auto prefix = string(scheme) + "://";
+		if (StringUtil::StartsWith(url, prefix)) {
+			return LocalUrl(fs, scheme, url.substr(prefix.size()));
+		}
+	}
+	return url;
+}
+
 } // namespace
 
 void RegisterKeyShredSettings(DatabaseInstance &db) {
@@ -53,11 +76,13 @@ void RegisterKeyShredSettings(DatabaseInstance &db) {
 	                          Value(""), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption("keyshred_actor", "Who is acting, recorded in every KeyShred audit entry",
 	                          LogicalType::VARCHAR, Value("duckdb"), nullptr, SetScope::GLOBAL);
-	config.AddExtensionOption("keyshred_local_dir",
-	                          "Folder of the local development store, used when keyshred_key_store is empty",
-	                          LogicalType::VARCHAR, Value(".keyshred"), nullptr, SetScope::GLOBAL);
+	config.AddExtensionOption(
+	    "keyshred_local_dir",
+	    "Folder of a local development store (as made by the Python package's Client.local), used when "
+	    "keyshred_key_store is empty",
+	    LogicalType::VARCHAR, Value(".keyshred"), nullptr, SetScope::GLOBAL);
 	config.AddExtensionOption("keyshred_purpose",
-	                          "Why plaintext is needed; written to the audit log by keyshred_decrypt",
+	                          "Why plaintext is needed; required to decrypt and written to the audit log",
 	                          LogicalType::VARCHAR, Value(""));
 }
 
@@ -80,8 +105,8 @@ shared_ptr<KeyShredClient> GetKeyShredClient(ClientContext &context) {
 		return state->client;
 	}
 
-	ks_client *handle = nullptr;
-	int32_t rc;
+	auto &fs = FileSystem::GetFileSystem(context);
+	string store_url, audit_url, kms_url;
 	if (key_store.empty()) {
 		if (!audit.empty() || !kms.empty()) {
 			throw InvalidInputException("keyshred: set keyshred_key_store as well as keyshred_audit and keyshred_kms");
@@ -89,22 +114,30 @@ shared_ptr<KeyShredClient> GetKeyShredClient(ClientContext &context) {
 		if (local_dir.empty()) {
 			throw InvalidInputException("keyshred: keyshred_local_dir must not be empty");
 		}
-		// Development only: the SDK prints its warning once per client.
-		rc = ks_client_open_local(local_dir.c_str(), actor.c_str(), &handle);
+		// The layout of a local development store (Python's Client.local). Development only.
+		store_url = LocalUrl(fs, "file", fs.JoinPath(local_dir, "store"));
+		audit_url = LocalUrl(fs, "file", fs.JoinPath(local_dir, "audit"));
+		kms_url = LocalUrl(fs, "dev", fs.JoinPath(local_dir, "dev-master.key"));
 	} else {
 		if (audit.empty() || kms.empty()) {
 			throw InvalidInputException(
 			    "keyshred: keyshred_audit and keyshred_kms are required with keyshred_key_store");
 		}
-		ks_client_config cfg;
-		cfg.key_store = key_store.c_str();
-		cfg.audit = audit.c_str();
-		cfg.kms = kms.c_str();
-		cfg.actor = actor.c_str();
-		cfg.cache_ttl_seconds = -1;
-		cfg.allow_unverified_versioning = 0;
-		rc = ks_client_open(&cfg, &handle);
+		store_url = ResolveUrl(fs, key_store);
+		audit_url = ResolveUrl(fs, audit);
+		kms_url = ResolveUrl(fs, kms);
 	}
+	ks_client_config cfg;
+	cfg.key_store = store_url.c_str();
+	cfg.audit = audit_url.c_str();
+	cfg.kms = kms_url.c_str();
+	cfg.actor = actor.c_str();
+	cfg.cache_ttl_seconds = -1;
+	cfg.allow_unverified_versioning = 0;
+	// Reading only: never create a store, so a mistyped location fails instead
+	// of every value reading as erased.
+	ks_client *handle = nullptr;
+	auto rc = ks_client_open_existing(&cfg, &handle);
 	if (rc != KS_OK) {
 		ThrowKeyShredError(rc, "keyshred");
 	}
@@ -121,8 +154,6 @@ void ThrowKeyShredError(int32_t rc, const string &what) {
 		throw InvalidInputException("%s: a value failed authentication: it was moved from another table, column or "
 		                            "subject, or altered",
 		                            what);
-	case KS_ERR_LEGAL_HOLD:
-		throw InvalidInputException("%s: the subject is on legal hold; release the hold before forgetting", what);
 	case KS_ERR_TOO_SHORT:
 	case KS_ERR_UNSUPPORTED_VERSION:
 	case KS_ERR_UNSUPPORTED_MODE:
