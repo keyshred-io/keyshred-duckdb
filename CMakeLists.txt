@@ -66,6 +66,13 @@ corrosion_import_crate(
   FEATURES
   ${KEYSHRED_FFI_FEATURE_LIST})
 
+# DuckDB links the static C runtime on Windows (/MT). Build the Rust crates,
+# and the C code their build scripts compile (aws-lc), against it too:
+# RUSTFLAGS reach the build scripts, so the cc crate picks /MT.
+if(MSVC)
+  corrosion_add_target_rustflags(keyshred "-Ctarget-feature=+crt-static")
+endif()
+
 # Put the Rust library in its own folder: on Windows it is keyshred.lib, the
 # same name as the loadable extension's import library.
 set_target_properties(keyshred PROPERTIES ARCHIVE_OUTPUT_DIRECTORY
