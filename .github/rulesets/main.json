@@ -33,6 +33,39 @@
         "require_last_push_approval": false,
         "required_review_thread_resolution": true
       }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "Code Quality Check / Format Check",
+            "integration_id": 15368
+          },
+          {
+            "context": "Code Quality Check / Tidy Check",
+            "integration_id": 15368
+          },
+          {
+            "context": "Build extension binaries / linux_amd64",
+            "integration_id": 15368
+          },
+          {
+            "context": "Build extension binaries / linux_arm64",
+            "integration_id": 15368
+          },
+          {
+            "context": "Build extension binaries / osx_arm64",
+            "integration_id": 15368
+          },
+          {
+            "context": "Build extension binaries / windows_amd64",
+            "integration_id": 15368
+          }
+        ]
+      }
     }
   ]
 }

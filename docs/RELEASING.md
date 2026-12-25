@@ -10,13 +10,19 @@ gh api -X POST repos/keyshred-io/keyshred-duckdb/rulesets --input .github/rulese
 gh api -X POST repos/keyshred-io/keyshred-duckdb/rulesets --input .github/rulesets/release-tags.json
 ```
 
-**Protect main** requires a pull request, no force pushes or deletion and
-resolved review threads. Once CI has run on `main`, add its job names as
-required status checks (`required_status_checks` rule, as in the main
-repository) and update the ruleset with `gh api -X PUT
-repos/keyshred-io/keyshred-duckdb/rulesets/<id> --input ...`. **Protect
-release tags** stops `v*` tags being created, moved or deleted except by
-admins.
+**Protect main** requires a pull request, no force pushes or deletion,
+resolved review threads, and the format, tidy and four platform builds of
+the distribution pipeline passing (from GitHub Actions only). The sanitizer
+workflow is not required: it runs only when code changes. To change a
+ruleset, edit the file and update it by id:
+
+```sh
+gh api repos/keyshred-io/keyshred-duckdb/rulesets --jq '.[] | "\(.id) \(.name)"'
+gh api -X PUT repos/keyshred-io/keyshred-duckdb/rulesets/<id> --input .github/rulesets/main.json
+```
+
+**Protect release tags** stops `v*` tags being created, moved or deleted
+except by admins.
 
 ## 1. Pin the KeyShred library
 
