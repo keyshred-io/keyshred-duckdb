@@ -1,9 +1,7 @@
-# This file is included by DuckDB's build system. It specifies which extension to load
+# Copyright 2026 DataToGo Limited
+# SPDX-License-Identifier: Apache-2.0
 
-# Extension from this repo
+# Included by DuckDB's build system: the extensions to build.
 duckdb_extension_load(keyshred
     SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}
 )
-
-# Any extra extensions that should be built
-# e.g.: duckdb_extension_load(json)

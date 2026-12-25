@@ -1,3 +1,6 @@
+# Copyright 2026 DataToGo Limited
+# SPDX-License-Identifier: Apache-2.0
+
 PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # Configuration of extension

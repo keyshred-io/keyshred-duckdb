@@ -1,96 +1,162 @@
 # name: test/sql/keyshred.test
-# description: KeyShred extension: encrypt, decrypt, erased values, forget and legal holds
+# description: KeyShred extension: read Parquet files encrypted by the KeyShred Python package
 # group: [sql]
+# Copyright 2026 DataToGo Limited
+# SPDX-License-Identifier: Apache-2.0
 
-# Before the extension is loaded, its functions do not exist
+require parquet
+
+# Before the extension is loaded, its functions do not exist and files read as ciphertext
 statement error
 SELECT keyshred_version();
 ----
 Catalog Error: Scalar Function with name keyshred_version does not exist!
 
+query I
+SELECT typeof(email) FROM 'test/data/customers.parquet' LIMIT 1;
+----
+BLOB
+
+# A connection opened before the extension is loaded
+statement ok con_before
+SELECT 1;
+
 require keyshred
 
-# Local development store and KMS in the test's temporary directory
+# test/data was written by scripts/make_test_fixture.py: customers 4711-4714,
+# email (text) and photo (binary) encrypted, customer 4714 forgotten.
+# Keys come from the committed store (relative file:// paths are taken
+# from the working directory); the audit log is copied to the test's
+# temporary folder (COPY ... PER_THREAD_OUTPUT creates the folders), so
+# reading never changes test/data.
 statement ok
-SET GLOBAL keyshred_local_dir = '{TEST_DIR}/keyshred';
+COPY (SELECT 1 AS x WHERE false) TO '{TEST_DIR}/audit' (FORMAT csv, PER_THREAD_OUTPUT);
 
 statement ok
-SET keyshred_purpose = 'sqllogictest';
+COPY (SELECT 1 AS x WHERE false) TO '{TEST_DIR}/audit/v1' (FORMAT csv, PER_THREAD_OUTPUT);
+
+foreach file meta.json head.json
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/keyshred/audit/v1/${file}')) TO '{TEST_DIR}/audit/v1/${file}' (FORMAT BLOB);
+
+endloop
+
+statement ok
+SET GLOBAL keyshred_key_store = 'file://test/data/keyshred/store';
+
+statement ok
+SET GLOBAL keyshred_kms = 'dev://test/data/keyshred/dev-master.key';
+
+statement ok
+SET GLOBAL keyshred_audit = 'file://{TEST_DIR}/audit';
 
 query I
 SELECT keyshred_version();
 ----
-keyshred-duckdb 0.0.1, libkeyshred 0.0.1, encryption format v1
+keyshred-duckdb 0.1.0, libkeyshred 0.1.0, encryption format v1
+
+# Decrypting needs a stated purpose
+statement error
+SELECT * FROM 'test/data/customers.parquet';
+----
+stated purpose
 
 statement ok
-CREATE TABLE customers AS
-SELECT * FROM (VALUES
-    (1, 'ada@example.com'),
-    (2, 'zoë@example.com'),
-    (3, ''),
-    (4, NULL),
-    (5, repeat('x', 100000))
-) t(id, email);
+SET keyshred_purpose = 'sqllogictest';
 
-statement ok
-CREATE TABLE enc AS
-SELECT id, keyshred_encrypt(email, id, 'customers', 'email') AS email FROM customers;
-
-# Ciphertext = 46 bytes of overhead + plaintext; NULL stays NULL
-query II
-SELECT id, octet_length(email) FROM enc ORDER BY id;
+# A KeyShred file read by name decrypts transparently, with its original types
+query IIII
+SELECT * FROM 'test/data/customers.parquet' ORDER BY customer_id;
 ----
-1	61
-2	62
-3	46
-4	NULL
-5	100046
+4711	ada@example.com	\xAA\x00\xFF	10.5
+4712	zoë@example.com	NULL	20.0
+4713	NULL	(empty)	7.25
+4714	NULL	NULL	3.0
 
 query II
-SELECT id, keyshred_decrypt_varchar(email, id, 'customers', 'email') FROM enc WHERE id < 5 ORDER BY id;
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM 'test/data/customers.parquet');
 ----
-1	ada@example.com
-2	zoë@example.com
-3	(empty)
-4	NULL
+customer_id	BIGINT
+email	VARCHAR
+photo	BLOB
+amount	DOUBLE
 
+# Aliases, column selection and filters on clear columns
 query I
-SELECT keyshred_decrypt_varchar(email, id, 'customers', 'email') = repeat('x', 100000) FROM enc WHERE id = 5;
-----
-true
-
-# Integer subject ids are their decimal digits: the same key as the text id
-query I
-SELECT keyshred_decrypt_varchar(email, id::VARCHAR, 'customers', 'email') FROM enc WHERE id = 1;
+SELECT c.email FROM 'test/data/customers.parquet' c WHERE c.customer_id = 4711;
 ----
 ada@example.com
 
-# Encryption is randomised
-query I
-SELECT keyshred_encrypt('a', 1, 'customers', 'email') = keyshred_encrypt('a', 1, 'customers', 'email');
+query II
+SELECT count(*), sum(amount) FROM 'test/data/customers.parquet';
 ----
-false
+4	40.75
 
-# Binary values round-trip through keyshred_decrypt
-query I
-SELECT keyshred_decrypt(keyshred_encrypt('\xAA\x00\xFF'::BLOB, 'subject-a', 't', 'c'), 'subject-a', 't', 'c');
+# Connections opened before and after loading the extension decrypt too
+statement ok con_before
+SET keyshred_purpose = 'sqllogictest';
+
+query I con_before
+SELECT email FROM 'test/data/customers.parquet' WHERE customer_id = 4711;
 ----
-\xAA\x00\xFF
+ada@example.com
+
+statement ok con_after
+SET keyshred_purpose = 'sqllogictest';
+
+query I con_after
+SELECT email FROM 'test/data/customers.parquet' WHERE customer_id = 4712;
+----
+zoë@example.com
+
+# read_keyshred does the same
+query II
+SELECT customer_id, email FROM read_keyshred('test/data/customers.parquet') WHERE customer_id >= 4713 ORDER BY 1;
+----
+4713	NULL
+4714	NULL
+
+# read_parquet still returns the stored ciphertext
+query II
+SELECT typeof(email), octet_length(email) FROM read_parquet('test/data/customers.parquet') WHERE customer_id = 4711;
+----
+BLOB	61
+
+# Erased values read as NULL; keyshred_is_erased tells them from real NULLs
+query IIII
+SELECT customer_id,
+       keyshred_decrypt_varchar(email, customer_id, 'customers', 'email'),
+       keyshred_is_erased(email, customer_id, 'customers', 'email'),
+       keyshred_decrypt(photo, customer_id, 'customers', 'photo')
+FROM read_parquet('test/data/customers.parquet') ORDER BY customer_id;
+----
+4711	ada@example.com	false	\xAA\x00\xFF
+4712	zoë@example.com	false	NULL
+4713	NULL	NULL	(empty)
+4714	NULL	true	NULL
+
+# Integer subject ids are their decimal digits: the same key as the text id
+query I
+SELECT keyshred_decrypt_varchar(email, customer_id::VARCHAR, 'customers', 'email')
+FROM read_parquet('test/data/customers.parquet') WHERE customer_id = 4711;
+----
+ada@example.com
 
 # Values moved to another column, table or subject fail authentication
 statement error
-SELECT keyshred_decrypt_varchar(email, id, 'customers', 'phone') FROM enc;
+SELECT keyshred_decrypt_varchar(email, customer_id, 'customers', 'phone') FROM read_parquet('test/data/customers.parquet');
 ----
 failed authentication
 
 statement error
-SELECT keyshred_decrypt_varchar(email, id, 'orders', 'email') FROM enc;
+SELECT keyshred_decrypt_varchar(email, customer_id, 'orders', 'email') FROM read_parquet('test/data/customers.parquet');
 ----
 failed authentication
 
 statement error
-SELECT keyshred_decrypt_varchar(email, CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE id END, 'customers', 'email')
-FROM enc;
+SELECT keyshred_decrypt_varchar(email, CASE customer_id WHEN 4711 THEN 4712 WHEN 4712 THEN 4711 END, 'customers', 'email')
+FROM read_parquet('test/data/customers.parquet') WHERE customer_id <= 4712;
 ----
 failed authentication
 
@@ -101,98 +167,92 @@ failed authentication
 
 # Table and column must be constants
 statement error
-SELECT keyshred_encrypt(email, id, id::VARCHAR, 'email') FROM customers;
+SELECT keyshred_decrypt(email, customer_id, customer_id::VARCHAR, 'email') FROM read_parquet('test/data/customers.parquet');
 ----
 must be a constant
 
 # A value without a subject is an error
 statement error
-SELECT keyshred_encrypt('x', CASE WHEN i < 0 THEN 'never' END, 'customers', 'email') FROM range(2) t(i);
+SELECT keyshred_decrypt(email, NULL::VARCHAR, 'customers', 'email') FROM read_parquet('test/data/customers.parquet');
 ----
 subject id is NULL
 
-# Card sensitive authentication data is refused (PCI DSS 3.3.1)
+# Encryption, forget and legal holds are not part of this release
 statement error
-SELECT keyshred_encrypt('123', 1, 'cards', 'cvv');
+SELECT keyshred_encrypt('x', 1, 't', 'c');
 ----
-PCI DSS 3.3.1
-
-# Decrypting needs a stated purpose
-statement ok
-RESET keyshred_purpose;
+does not exist
 
 statement error
-SELECT keyshred_decrypt_varchar(email, id, 'customers', 'email') FROM enc;
+CALL keyshred_forget(4711, 'erasure request');
 ----
-stated purpose
+does not exist
 
+# Parquet files without KeyShred metadata are read as usual
 statement ok
-SET keyshred_purpose = 'sqllogictest';
-
-# Legal holds block forget
-query I
-CALL keyshred_hold(1, 'litigation 7');
-----
-true
-
-query I
-CALL keyshred_hold(1, 'litigation 7');
-----
-false
-
-statement error
-CALL keyshred_forget(1, 'erasure request 2026-001');
-----
-legal hold
-
-statement error
-CALL keyshred_forget(1, '');
-----
-reason is required
-
-query I
-CALL keyshred_release(1, 'litigation 7 closed');
-----
-true
-
-query I
-CALL keyshred_release(1, 'litigation 7 closed');
-----
-false
-
-# Forget destroys the key and returns an erasure certificate without the subject id
-query II
-SELECT certificate LIKE '%"outcome":"key_destroyed"%', certificate LIKE '%"reason":"erasure request 2026-001"%'
-FROM keyshred_forget(1, 'erasure request 2026-001');
-----
-true	true
-
-query I
-SELECT certificate LIKE '%"outcome":"no_key_found"%' FROM keyshred_forget(1, 'erasure request 2026-001');
-----
-true
-
-# Erased values read as NULL, flagged by keyshred_is_erased; others are intact
-query III
-SELECT id, keyshred_decrypt_varchar(email, id, 'customers', 'email'), keyshred_is_erased(email, id, 'customers', 'email')
-FROM enc WHERE id < 5 ORDER BY id;
-----
-1	NULL	true
-2	zoë@example.com	false
-3	(empty)	false
-4	NULL	NULL
-
-# Many rows and subjects across chunks and threads
-statement ok
-CREATE TABLE many AS
-SELECT i AS n, i % 2500 AS id, 'user' || i || '@example.com' AS email FROM range(5000) t(i);
-
-statement ok
-CREATE TABLE many_enc AS
-SELECT n, id, keyshred_encrypt(email, id, 'many', 'email') AS email FROM many;
+COPY (SELECT 1 AS id, 'clear' AS note) TO '{TEST_DIR}/plain.parquet';
 
 query II
-SELECT count(*), count(*) FILTER (WHERE keyshred_decrypt_varchar(e.email, e.id, 'many', 'email') = m.email)
-FROM many_enc e JOIN many m USING (n);
+SELECT * FROM '{TEST_DIR}/plain.parquet';
 ----
-5000	5000
+1	clear
+
+query II
+SELECT * FROM read_keyshred('{TEST_DIR}/plain.parquet');
+----
+1	clear
+
+# Several files with the same layout decrypt together; mixed layouts are refused
+statement ok
+COPY (SELECT 1 AS x WHERE false) TO '{TEST_DIR}/lake' (FORMAT csv, PER_THREAD_OUTPUT);
+
+foreach name a b
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/customers.parquet')) TO '{TEST_DIR}/lake/${name}.parquet' (FORMAT BLOB);
+
+endloop
+
+query II
+SELECT count(*), count(email) FROM '{TEST_DIR}/lake/*.parquet';
+----
+8	4
+
+statement ok
+COPY (SELECT 1 AS id) TO '{TEST_DIR}/lake/c.parquet';
+
+statement error
+SELECT * FROM '{TEST_DIR}/lake/*.parquet';
+----
+do not all have the same encrypted columns
+
+statement error
+SELECT * FROM read_keyshred('{TEST_DIR}/missing.parquet');
+----
+read_keyshred
+
+# Reading never creates a key store: a mistyped location fails
+statement ok
+SET GLOBAL keyshred_key_store = 'file://{TEST_DIR}/no-such-store';
+
+statement error
+SELECT * FROM 'test/data/customers.parquet';
+----
+keyshred
+
+statement ok
+RESET GLOBAL keyshred_key_store;
+
+statement ok
+RESET GLOBAL keyshred_audit;
+
+statement ok
+RESET GLOBAL keyshred_kms;
+
+statement ok
+SET GLOBAL keyshred_local_dir = '{TEST_DIR}/no-such-dir';
+
+statement error
+SELECT * FROM 'test/data/customers.parquet';
+----
+no development master key

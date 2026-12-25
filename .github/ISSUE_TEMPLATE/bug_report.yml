@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security problems go to SECURITY.md, not here.** Never paste real
+        personal data, keys, key-store files or credentials: use synthetic data.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest SQL and data (synthetic) that show the problem.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error message or output
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Extension version
+      description: "The output of `SELECT keyshred_version()`, and the DuckDB version."
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [Transparent reading, read_keyshred, keyshred_decrypt functions, Configuration, Build, Documentation, Other]
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, how DuckDB is run (CLI, Python, ...), key store and KMS (for example S3 and AWS KMS).

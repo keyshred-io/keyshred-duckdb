@@ -1,0 +1,1 @@
+{"seq":1,"at":"2026-12-25T12:00:54Z","actor":"fixture","action":"encrypt","table":"customers","columns":["email","photo"],"rows":4,"subjects":4,"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","hash":"1405ae86b7453e70024b6cb6c005d70c48037622af7f7640598433b91bc7108b"}

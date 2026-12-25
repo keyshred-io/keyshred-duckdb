@@ -7,6 +7,7 @@
 
 #include "keyshred_client.hpp"
 #include "keyshred_functions.hpp"
+#include "keyshred_reader.hpp"
 
 #include "duckdb.hpp"
 
@@ -15,6 +16,7 @@ namespace duckdb {
 static void LoadInternal(ExtensionLoader &loader) {
 	RegisterKeyShredSettings(loader.GetDatabaseInstance());
 	RegisterKeyShredFunctions(loader);
+	RegisterKeyShredReader(loader);
 }
 
 void KeyshredExtension::Load(ExtensionLoader &loader) {
