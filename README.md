@@ -154,18 +154,43 @@ every value is still authenticated against its table, column and subject.
   settings needed to reach the files (for example S3 credentials) must be set
   with `SET GLOBAL` or as secrets, not as session-only settings.
 
-## Try it with the KeyShred example
+## Try it
 
-The main repository's [customers example](https://github.com/keyshred-io/keyshred/tree/main/examples/customers)
-writes `lake/customers.parquet` and a development store in `.keyshred/`. From
-that folder:
+Write an encrypted file with the KeyShred Python package
+([PyPI](https://pypi.org/project/keyshred/)), using a local development
+store:
 
 ```sh
-duckdb -c "SELECT * FROM 'lake/customers.parquet'"           # ciphertext
-duckdb -unsigned -c "LOAD 'path/to/keyshred.duckdb_extension';
-  SET keyshred_purpose = 'support case 991';
-  SELECT * FROM 'lake/customers.parquet'"                     # plaintext
+pip install keyshred
+python - <<'PY'
+import pyarrow as pa, keyshred
+policy = keyshred.Policy.from_yaml("""
+version: 1
+tables:
+  customers:
+    subject: customer_id
+    encrypt: [email]
+""")
+etl = keyshred.Client.local(".keyshred", actor="etl")   # development only
+etl.write_table(pa.table({"customer_id": [4711, 4712],
+                          "email": ["ada@example.com", "bob@example.com"],
+                          "amount": [10.5, 20.0]}),
+                "customers.parquet", policy, table_name="customers")
+PY
 ```
+
+Then, from the same folder:
+
+```sql
+SELECT * FROM 'customers.parquet';            -- without the extension: ciphertext
+
+LOAD keyshred;                                -- uses ./.keyshred
+SET keyshred_purpose = 'support case 991';
+SELECT * FROM 'customers.parquet';            -- plaintext
+```
+
+The main repository's [customers example](https://github.com/keyshred-io/keyshred/tree/main/examples/customers)
+goes further, to erasing a customer with `forget`.
 
 ## Building
 
