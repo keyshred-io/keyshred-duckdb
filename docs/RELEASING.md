@@ -53,12 +53,12 @@ release tag, and open a pull request. Updates: a pull request changing `ref`
 ```yaml
 extension:
   name: keyshred
-  description: Read crypto-shredded Parquet files: per-subject decryption of personal data encrypted by KeyShred, with erased subjects reading as NULL.
+  description: "Read crypto-shredded Parquet files: per-subject decryption of personal data encrypted by KeyShred, with erased subjects reading as NULL."
   version: 0.1.0
   language: C++ & Rust
   build: cmake
   license: Apache-2.0
-  excluded_platforms: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64_rtools"
+  excluded_platforms: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw"
   requires_toolchains: "rust"
   maintainers:
     - Aleksey-Movchanyuk
