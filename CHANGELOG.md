@@ -3,6 +3,15 @@
 Versions follow [semantic versioning](https://semver.org/): while the major
 version is 0, any minor release may change the SQL interface.
 
+## Unreleased
+
+### Fixed
+
+- `LICENSE` now holds the Apache License 2.0, the licence stated in the
+  README, the source headers and the extension's description; it still held
+  the MIT licence of the DuckDB extension template. The template's notice is
+  kept in `NOTICE` for the build files that come from it.
+
 ## 0.1.0 (2026-12-26)
 
 The first release for DuckDB Community Extensions: reading data encrypted by
