@@ -3,10 +3,11 @@
 Versions follow [semantic versioning](https://semver.org/): while the major
 version is 0, any minor release may change the SQL interface.
 
-## 0.1.0
+## 0.1.0 (2026-12-26)
 
 The first release for DuckDB Community Extensions: reading data encrypted by
-KeyShred. Requires KeyShred (libkeyshred) 0.1.0.
+KeyShred. Built on KeyShred 0.1.0 (libkeyshred, pinned to the `v0.1.0`
+tag); reads files written by the `keyshred` Python package 0.1.0.
 
 ### Added
 
