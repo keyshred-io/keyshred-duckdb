@@ -53,6 +53,19 @@ The agent and the administrator run the same query on the same file. What
 differs is who can obtain keys: the key store, the KMS and cloud permissions
 decide that, not SQL.
 
+## Install
+
+From the [DuckDB Community Extensions](https://duckdb.org/community_extensions/)
+repository, in DuckDB v2.0.1:
+
+```sql
+INSTALL keyshred FROM community;
+LOAD keyshred;
+```
+
+Available for Linux (amd64, arm64), macOS (Apple silicon) and Windows (amd64).
+To build it yourself, see [Building](#building).
+
 ## What this release does
 
 Version 0.1.0 **reads**. Encrypting, forgetting subjects and legal holds are
@@ -179,11 +192,12 @@ etl.write_table(pa.table({"customer_id": [4711, 4712],
 PY
 ```
 
-Then, from the same folder:
+Then, in DuckDB, from the same folder:
 
 ```sql
 SELECT * FROM 'customers.parquet';            -- without the extension: ciphertext
 
+INSTALL keyshred FROM community;              -- once
 LOAD keyshred;                                -- uses ./.keyshred
 SET keyshred_purpose = 'support case 991';
 SELECT * FROM 'customers.parquet';            -- plaintext
@@ -223,9 +237,13 @@ holding synthetic data only) is written by the KeyShred Python package with
 
 ### Platforms
 
-Built for Linux (amd64, arm64), macOS and Windows (MSVC). Not built for
-WebAssembly, until a Rust wasm build of the library is proven, nor for
-Windows MinGW, whose CI runners have CMake older than the 3.26 required.
+Built for Linux (amd64, arm64), macOS (Apple silicon) and Windows (amd64,
+MSVC). Not built for:
+
+- macOS on Intel: DuckDB's community builds leave it out unless an extension
+  opts in;
+- WebAssembly, until a Rust wasm build of the library is proven;
+- Windows MinGW, whose CI runners have CMake older than the 3.26 required.
 
 ## Known limitations (v0.1.0)
 
