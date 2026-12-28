@@ -12,6 +12,12 @@ version is 0, any minor release may change the SQL interface.
   the MIT licence of the DuckDB extension template. The template's notice is
   kept in `NOTICE` for the build files that come from it.
 
+### Documentation
+
+- The README installs the extension from DuckDB Community Extensions
+  (`INSTALL keyshred FROM community;`) and names the platforms it is built
+  for (macOS on Apple silicon only).
+
 ## 0.1.0 (2026-12-26)
 
 The first release for DuckDB Community Extensions: reading data encrypted by
